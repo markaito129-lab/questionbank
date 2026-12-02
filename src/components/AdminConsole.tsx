@@ -6,6 +6,8 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  ImagePlus,
+  Link2,
   Pencil,
   Plus,
   Save,
@@ -36,6 +38,11 @@ import {
   fileToBase64,
   parseSpreadsheetFile,
 } from '../utils/importParsers';
+import {
+  isImageFile,
+  isValidQuestionImageUrl,
+  processQuestionImageFile,
+} from '../utils/imageUpload';
 import { hasMathMarkup, MathText } from './MathText';
 
 interface AdminConsoleProps {
@@ -64,6 +71,12 @@ export function AdminConsole({
   const [formAgeGroup, setFormAgeGroup] = useState<AgeGroup>('Beginners');
   const [topic, setTopic] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+  const [imageMeta, setImageMeta] = useState<string>('');
+  const [imageError, setImageError] = useState<string>('');
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [processingImage, setProcessingImage] = useState(false);
+  const [showImageUrlInput, setShowImageUrlInput] = useState(false);
   const [options, setOptions] = useState<string[]>(['', '', '', '']);
   const [correctIndex, setCorrectIndex] = useState<0 | 1 | 2 | 3 | 4>(0);
   const [explanation, setExplanation] = useState('');
@@ -77,6 +90,7 @@ export function AdminConsole({
   const [importNotes, setImportNotes] = useState<string>('');
   const [sourceFileName, setSourceFileName] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const formCardRef = useRef<HTMLDivElement | null>(null);
 
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -114,12 +128,13 @@ export function AdminConsole({
       });
   }, [questions, searchTerm, selectedGroup]);
 
-  const showMathPreview = useMemo(
+  const showLivePreview = useMemo(
     () =>
       hasMathMarkup(prompt) ||
       options.some((opt) => hasMathMarkup(opt)) ||
-      hasMathMarkup(explanation),
-    [prompt, options, explanation]
+      hasMathMarkup(explanation) ||
+      Boolean(imageUrl.trim()),
+    [prompt, options, explanation, imageUrl]
   );
 
   const handleSelectGroup = (group: AgeGroup) => {
@@ -134,6 +149,11 @@ export function AdminConsole({
     setFormAgeGroup(targetGroup ?? selectedGroup);
     setTopic('');
     setPrompt('');
+    setImageUrl('');
+    setImageMeta('');
+    setImageError('');
+    setIsDraggingImage(false);
+    setShowImageUrlInput(false);
     setOptions(['', '', '', '']);
     setCorrectIndex(0);
     setExplanation('');
@@ -145,12 +165,56 @@ export function AdminConsole({
     setFormAgeGroup(q.ageGroup);
     setTopic(q.topic);
     setPrompt(q.prompt);
+    setImageUrl(q.imageUrl || '');
+    setImageMeta(q.imageUrl ? 'Existing attached image' : '');
+    setImageError('');
+    setIsDraggingImage(false);
+    setShowImageUrlInput(Boolean(q.imageUrl && q.imageUrl.startsWith('https://')));
     setOptions([...q.options]);
     setCorrectIndex(q.correctIndex);
     setExplanation(q.explanation || '');
     setConfirmDeleteId(null);
     setFeedback(null);
     formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
+  const handleQuestionImageFile = async (file: File | undefined) => {
+    if (!file) return;
+    setImageError('');
+    setProcessingImage(true);
+    try {
+      const processed = await processQuestionImageFile(file);
+      setImageUrl(processed.dataUrl);
+      setImageMeta(`${processed.width}×${processed.height} px · ${processed.approxKb} KB`);
+      setShowImageUrlInput(false);
+    } catch (err) {
+      setImageError(
+        err instanceof Error ? err.message : 'Unable to process the dropped image.'
+      );
+    } finally {
+      setProcessingImage(false);
+      if (imageInputRef.current) {
+        imageInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleStagedImageDrop = async (tempId: string, file: File | undefined) => {
+    if (!file || !isImageFile(file)) return;
+    setFeedback(null);
+    try {
+      const processed = await processQuestionImageFile(file);
+      setStagedQuestions((prev) =>
+        prev.map((item) =>
+          item.tempId === tempId ? { ...item, imageUrl: processed.dataUrl } : item
+        )
+      );
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to attach dropped image.',
+      });
+    }
   };
 
   const handleOptionChange = (index: number, value: string) => {
@@ -176,11 +240,16 @@ export function AdminConsole({
     e.preventDefault();
     if (!user) return;
     setFeedback(null);
+    if (imageUrl.trim() && !isValidQuestionImageUrl(imageUrl)) {
+      setImageError('Image URL must start with https:// or be a dropped image file.');
+      return;
+    }
     setSubmitting(true);
     const payload: NewQuestionInput = {
       ageGroup: formAgeGroup,
       topic: topic.trim() || 'General',
       prompt,
+      imageUrl: imageUrl.trim(),
       options,
       correctIndex,
       explanation,
@@ -612,12 +681,188 @@ export function AdminConsole({
                   required
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
+                  onPaste={(e) => {
+                    const imgItem = Array.from(e.clipboardData.items).find((item) =>
+                      item.type.startsWith('image/')
+                    );
+                    const file = imgItem?.getAsFile();
+                    if (file) {
+                      e.preventDefault();
+                      void handleQuestionImageFile(file);
+                    }
+                  }}
                   placeholder="Write the problem clearly (e.g., Solve $\frac{3x}{2} - 5 = 7$)"
                   className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
                 />
                 <p className="text-[11px] text-slate-500">
                   Supports LaTeX: inline <code className="font-mono">$x^2 + \frac&#123;1&#125;&#123;2&#125;$</code> or block <code className="font-mono">$$\sqrt&#123;a^2+b^2&#125;$$</code>
                 </p>
+              </div>
+
+              {/* Question Image Drag-and-Drop Zone */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="block text-xs font-semibold text-slate-700">
+                    Question Image / Diagram (optional)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowImageUrlInput((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-blue-700 cursor-pointer"
+                  >
+                    <Link2 className="w-3 h-3" aria-hidden="true" />
+                    {showImageUrlInput ? 'Hide URL input' : 'Or paste HTTPS URL'}
+                  </button>
+                </div>
+
+                {!imageUrl ? (
+                  <label
+                    htmlFor="question-image-upload"
+                    onDragEnter={(e) => {
+                      e.preventDefault();
+                      setIsDraggingImage(true);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (!isDraggingImage) setIsDraggingImage(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setIsDraggingImage(false);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingImage(false);
+                      void handleQuestionImageFile(e.dataTransfer.files?.[0]);
+                    }}
+                    className={`flex flex-col items-center justify-center border-2 border-dashed rounded-xl px-4 py-5 text-center transition-colors cursor-pointer ${
+                      isDraggingImage
+                        ? 'border-blue-600 bg-blue-50 text-blue-900'
+                        : 'border-slate-300 bg-slate-50 hover:border-blue-500 hover:bg-blue-50/30'
+                    }`}
+                  >
+                    <input
+                      ref={imageInputRef}
+                      id="question-image-upload"
+                      type="file"
+                      accept="image/*"
+                      disabled={processingImage}
+                      onChange={(e) => void handleQuestionImageFile(e.target.files?.[0])}
+                      className="sr-only"
+                    />
+                    <ImagePlus
+                      className={`w-6 h-6 mb-1.5 ${
+                        isDraggingImage ? 'text-blue-700' : 'text-slate-500'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <p className="text-xs font-semibold text-slate-800">
+                      {processingImage
+                        ? 'Optimizing image...'
+                        : isDraggingImage
+                          ? 'Drop image here to attach'
+                          : 'Drag & drop image from your computer, or click to browse'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      PNG, JPG, WebP, GIF, or SVG · You can also paste screenshots (Ctrl+V)
+                    </p>
+                  </label>
+                ) : (
+                  <div
+                    onDragEnter={(e) => {
+                      e.preventDefault();
+                      setIsDraggingImage(true);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (!isDraggingImage) setIsDraggingImage(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setIsDraggingImage(false);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingImage(false);
+                      void handleQuestionImageFile(e.dataTransfer.files?.[0]);
+                    }}
+                    className={`relative p-3 rounded-xl border transition-colors ${
+                      isDraggingImage
+                        ? 'border-blue-600 bg-blue-50'
+                        : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      ref={imageInputRef}
+                      id="question-image-replace"
+                      type="file"
+                      accept="image/*"
+                      disabled={processingImage}
+                      onChange={(e) => void handleQuestionImageFile(e.target.files?.[0])}
+                      className="sr-only"
+                    />
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={imageUrl}
+                        alt="Question attachment preview"
+                        referrerPolicy="no-referrer"
+                        className="w-24 h-20 object-contain bg-white border border-slate-200 rounded-lg shrink-0"
+                      />
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <p className="text-xs font-medium text-slate-800 truncate">
+                          {isDraggingImage
+                            ? 'Drop to replace image'
+                            : imageMeta || 'Attached image'}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Drag another file here to replace it.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <label
+                            htmlFor="question-image-replace"
+                            className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-100 cursor-pointer"
+                          >
+                            Replace
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setImageUrl('');
+                              setImageMeta('');
+                              setImageError('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {showImageUrlInput && (
+                  <input
+                    type="url"
+                    value={imageUrl.startsWith('data:') ? '' : imageUrl}
+                    onChange={(e) => {
+                      setImageError('');
+                      setImageMeta('External HTTPS image');
+                      setImageUrl(e.target.value);
+                    }}
+                    placeholder="https://example.com/diagram.png"
+                    className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-blue-600"
+                  />
+                )}
+
+                {imageError && (
+                  <p className="text-xs text-red-700">{imageError}</p>
+                )}
               </div>
 
               <div className="space-y-2.5">
@@ -687,14 +932,24 @@ export function AdminConsole({
                 />
               </div>
 
-              {showMathPreview && (
+              {showLivePreview && (
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    Live Math Preview
+                    Live Question Preview
                   </p>
                   {prompt.trim() && (
                     <div className="text-sm font-medium text-slate-900 leading-relaxed">
                       <MathText text={prompt} />
+                    </div>
+                  )}
+                  {imageUrl.trim() && isValidQuestionImageUrl(imageUrl) && (
+                    <div className="bg-white border border-slate-200 rounded-lg p-2 flex justify-center">
+                      <img
+                        src={imageUrl}
+                        alt="Live preview figure"
+                        referrerPolicy="no-referrer"
+                        className="max-h-44 w-auto max-w-full object-contain rounded"
+                      />
                     </div>
                   )}
                   {options.some((o) => o.trim().length > 0) && (
@@ -852,6 +1107,14 @@ export function AdminConsole({
                     {stagedQuestions.map((sq, idx) => (
                       <div
                         key={sq.tempId}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          const dropped = e.dataTransfer.files?.[0];
+                          if (dropped && isImageFile(dropped)) {
+                            e.preventDefault();
+                            void handleStagedImageDrop(sq.tempId, dropped);
+                          }
+                        }}
                         className={`p-3 rounded-lg border text-xs space-y-2 ${
                           sq.selected
                             ? 'bg-white border-slate-200'
@@ -880,6 +1143,30 @@ export function AdminConsole({
                             </span>
                           </label>
                         </div>
+
+                        {sq.imageUrl && (
+                          <div className="pl-5 flex items-center gap-2">
+                            <img
+                              src={sq.imageUrl}
+                              alt={`Staged question ${idx + 1} figure`}
+                              referrerPolicy="no-referrer"
+                              className="max-h-24 w-auto object-contain rounded border border-slate-200 bg-slate-50"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStagedQuestions((prev) =>
+                                  prev.map((item) =>
+                                    item.tempId === sq.tempId ? { ...item, imageUrl: '' } : item
+                                  )
+                                )
+                              }
+                              className="text-[11px] text-red-700 hover:underline cursor-pointer"
+                            >
+                              Remove image
+                            </button>
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-2 gap-1.5 pl-5 text-[11px] text-slate-600">
                           {sq.options.map((opt, optIdx) => (
@@ -1066,6 +1353,17 @@ export function AdminConsole({
                         )}
                       </div>
                     </div>
+
+                    {q.imageUrl && (
+                      <div className="bg-slate-50 border border-slate-200 rounded-lg p-2 inline-block max-w-full">
+                        <img
+                          src={q.imageUrl}
+                          alt={`Question ${index + 1} figure`}
+                          referrerPolicy="no-referrer"
+                          className="max-h-40 w-auto max-w-full object-contain rounded"
+                        />
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                       {q.options.map((opt, optIdx) => {

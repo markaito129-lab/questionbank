@@ -59,6 +59,7 @@ export interface Question {
   id: string;
   ageGroup: AgeGroup;
   prompt: string;
+  imageUrl?: string;
   options: string[];
   correctIndex: 0 | 1 | 2 | 3 | 4;
   topic: string;
@@ -72,6 +73,7 @@ export interface Question {
 export interface NewQuestionInput {
   ageGroup: AgeGroup;
   prompt: string;
+  imageUrl?: string;
   options: string[];
   correctIndex: 0 | 1 | 2 | 3 | 4;
   topic: string;

@@ -5,6 +5,8 @@ import {
   Clock,
   Lock,
   SkipForward,
+  X,
+  ZoomIn,
 } from 'lucide-react';
 import {
   OPTION_LETTERS,
@@ -46,6 +48,7 @@ export function QuizRunner({
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState(QUIZ_DURATION_SECONDS);
   const [confirmEndEarly, setConfirmEndEarly] = useState(false);
+  const [isImageZoomed, setIsImageZoomed] = useState(false);
 
   const recordsRef = useRef<QuizQuestionResult[]>([]);
   const quizStartRef = useRef<number>(Date.now());
@@ -146,15 +149,20 @@ export function QuizRunner({
         setCurrentIndex((prev) => prev + 1);
         setSelectedIndex(null);
         setConfirmEndEarly(false);
+        setIsImageZoomed(false);
         questionStartRef.current = Date.now();
       }
     },
     [currentIndex, currentQuestion, finalizeQuiz, totalQuestions]
   );
 
-  // Keyboard shortcuts 1-5 / A-E to select an option
+  // Keyboard shortcuts 1-5 / A-E to select an option, Escape closes zoomed diagram
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isImageZoomed) {
+        setIsImageZoomed(false);
+        return;
+      }
       if (finishedRef.current || !currentQuestion) return;
       const key = e.key.toUpperCase();
       const maxIdx = currentQuestion.options.length - 1;
@@ -166,7 +174,7 @@ export function QuizRunner({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentQuestion]);
+  }, [currentQuestion, isImageZoomed]);
 
   if (!currentQuestion) {
     return null;
@@ -241,6 +249,28 @@ export function QuizRunner({
         <h2 className="text-xl sm:text-2xl font-semibold text-slate-900 leading-snug">
           <MathText text={currentQuestion.prompt} />
         </h2>
+
+        {currentQuestion.imageUrl && (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsImageZoomed(true)}
+              className="group relative rounded-lg overflow-hidden cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              aria-label="Enlarge question diagram"
+            >
+              <img
+                src={currentQuestion.imageUrl}
+                alt="Question figure"
+                referrerPolicy="no-referrer"
+                className="max-h-72 sm:max-h-80 w-auto max-w-full object-contain rounded-lg"
+              />
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 group-hover:text-blue-700 mt-1.5">
+                <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+                Click to enlarge figure
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Answer Options */}
         <div className="space-y-3" role="radiogroup" aria-label="Answer choices">
@@ -349,6 +379,36 @@ export function QuizRunner({
           </div>
         )}
       </div>
+
+      {isImageZoomed && currentQuestion.imageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Enlarged question figure"
+          onClick={() => setIsImageZoomed(false)}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-8"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-4xl max-h-[90vh] bg-white rounded-xl p-3 sm:p-4 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setIsImageZoomed(false)}
+              aria-label="Close enlarged figure"
+              className="absolute top-3 right-3 p-1.5 rounded-lg bg-white/90 border border-slate-200 text-slate-700 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <img
+              src={currentQuestion.imageUrl}
+              alt="Enlarged question figure"
+              referrerPolicy="no-referrer"
+              className="max-h-[82vh] w-auto max-w-full object-contain rounded-lg"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

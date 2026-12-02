@@ -240,6 +240,17 @@ export function QuizResults({
                   <MathText text={question.prompt} />
                 </p>
 
+                {question.imageUrl && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 inline-block max-w-full">
+                    <img
+                      src={question.imageUrl}
+                      alt="Question figure"
+                      referrerPolicy="no-referrer"
+                      className="max-h-56 w-auto max-w-full object-contain rounded"
+                    />
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
                   {question.options.map((opt, optIdx) => {
                     const isAnswer = optIdx === question.correctIndex;

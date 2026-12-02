@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { AGE_GROUPS, type AgeGroup, type NewQuestionInput } from '../types';
+import { isValidQuestionImageUrl } from './imageUpload';
 
 export interface SpreadsheetParseResult {
   questions: NewQuestionInput[];
@@ -169,10 +170,13 @@ export async function parseSpreadsheetFile(
     const ageGroupRaw = getField(['agegroup', 'division', 'group', 'level', 'category']);
     const topicRaw = getField(['topic', 'subject', 'skill', 'tag']);
     const explanationRaw = getField(['explanation', 'note', 'solution', 'rationale']);
+    const imageUrlRaw = String(getField(['imageurl', 'image', 'diagram', 'figure']) ?? '').trim();
+    const imageUrl = imageUrlRaw && isValidQuestionImageUrl(imageUrlRaw) ? imageUrlRaw : undefined;
 
     questions.push({
       ageGroup: normalizeAgeGroup(ageGroupRaw, defaultAgeGroup),
       prompt,
+      ...(imageUrl ? { imageUrl } : {}),
       options,
       correctIndex,
       topic: (String(topicRaw ?? '').trim() || 'General').slice(0, 80),

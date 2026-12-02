@@ -70,6 +70,16 @@ service cloud.firestore {
         && (options.size() < 5 || isValidOptionStr(options[4]));
     }
 
+    function isValidImageUrl(url) {
+      return url is string
+        && url.size() <= 400000
+        && (
+          url == ''
+          || (url.size() <= 2048 && url.matches('^https://[^\\s]+$'))
+          || url.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
     function isValidQuestion(data) {
       return data.keys().hasAll([
           'ageGroup', 'prompt', 'options', 'correctIndex',
@@ -77,10 +87,11 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ageGroup', 'prompt', 'options', 'correctIndex',
-          'topic', 'explanation', 'isActive', 'createdBy', 'createdAt', 'updatedAt'
+          'topic', 'explanation', 'isActive', 'createdBy', 'createdAt', 'updatedAt', 'imageUrl'
         ])
         && isValidAgeGroup(data.ageGroup)
         && data.prompt is string && data.prompt.size() >= 3 && data.prompt.size() <= 1200
+        && (!('imageUrl' in data) || isValidImageUrl(data.imageUrl))
         && isValidOptions(data.options)
         && data.correctIndex is int
         && data.correctIndex >= 0
@@ -166,7 +177,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'ageGroup', 'prompt', 'options', 'correctIndex',
-          'topic', 'explanation', 'isActive', 'updatedAt'
+          'topic', 'explanation', 'isActive', 'updatedAt', 'imageUrl'
         ])
         && isAdmin();
 

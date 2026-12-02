@@ -16,6 +16,11 @@
           "maxLength": 1200,
           "description": "The question text presented to the student."
         },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 400000,
+          "description": "Optional compressed question image data URI or HTTPS URL."
+        },
         "options": {
           "type": "array",
           "description": "Two to five answer choices for the question (A through E)."

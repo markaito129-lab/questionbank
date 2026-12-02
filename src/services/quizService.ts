@@ -28,6 +28,18 @@ import {
 } from '../types';
 import { STARTER_QUESTIONS } from '../data/starterQuestions';
 import { computeNetScore } from '../utils/formatters';
+import { isValidQuestionImageUrl } from '../utils/imageUpload';
+
+function sanitizeImageUrl(raw?: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return '';
+  if (!isValidQuestionImageUrl(trimmed)) {
+    throw new Error(
+      'Invalid question image. Drop an image file or provide an HTTPS image URL.'
+    );
+  }
+  return trimmed;
+}
 
 function toMillis(val: unknown): number {
   if (val && typeof (val as Timestamp).toMillis === 'function') {
@@ -72,6 +84,10 @@ export function subscribeActiveQuestions(
             id: docSnap.id,
             ageGroup: data.ageGroup,
             prompt: data.prompt,
+            imageUrl:
+              typeof data.imageUrl === 'string' && data.imageUrl.trim().length > 0
+                ? data.imageUrl.trim()
+                : undefined,
             options: cleanOptions,
             correctIndex: Math.min(safeMaxIdx, Math.max(0, Math.floor(data.correctIndex))) as 0 | 1 | 2 | 3 | 4,
             topic: typeof data.topic === 'string' ? data.topic : 'General',
@@ -173,12 +189,15 @@ export async function createQuestion(
     throw new Error('Please select a valid correct answer choice.');
   }
 
+  const imageUrl = sanitizeImageUrl(input.imageUrl);
+
   const questionId = makeSafeId('q');
   const path = `questions/${questionId}`;
   try {
     await setDoc(doc(db, 'questions', questionId), {
       ageGroup: input.ageGroup,
       prompt,
+      ...(imageUrl ? { imageUrl } : {}),
       options,
       correctIndex: input.correctIndex,
       topic,
@@ -218,11 +237,14 @@ export async function updateQuestion(
     throw new Error('Please select a valid correct answer choice.');
   }
 
+  const imageUrl = sanitizeImageUrl(input.imageUrl);
+
   const path = `questions/${questionId}`;
   try {
     await updateDoc(doc(db, 'questions', questionId), {
       ageGroup: input.ageGroup,
       prompt,
+      imageUrl,
       options,
       correctIndex: input.correctIndex,
       topic,
@@ -248,14 +270,18 @@ export async function createQuestionsBatch(
   adminUid: string
 ): Promise<number> {
   const sanitized = inputs
-    .map((input) => ({
-      ageGroup: input.ageGroup,
-      prompt: input.prompt.trim().slice(0, 1200),
-      options: input.options.slice(0, 5).map((o) => o.trim().slice(0, 300)),
-      correctIndex: input.correctIndex,
-      topic: (input.topic.trim() || 'General').slice(0, 80),
-      explanation: input.explanation.trim().slice(0, 600),
-    }))
+    .map((input) => {
+      const rawImage = typeof input.imageUrl === 'string' ? input.imageUrl.trim() : '';
+      return {
+        ageGroup: input.ageGroup,
+        prompt: input.prompt.trim().slice(0, 1200),
+        imageUrl: rawImage && isValidQuestionImageUrl(rawImage) ? rawImage : '',
+        options: input.options.slice(0, 5).map((o) => o.trim().slice(0, 300)),
+        correctIndex: input.correctIndex,
+        topic: (input.topic.trim() || 'General').slice(0, 80),
+        explanation: input.explanation.trim().slice(0, 600),
+      };
+    })
     .filter(
       (q) =>
         q.prompt.length >= 3 &&
@@ -283,6 +309,7 @@ export async function createQuestionsBatch(
         batch.set(doc(db, 'questions', questionId), {
           ageGroup: item.ageGroup,
           prompt: item.prompt,
+          ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
           options: item.options,
           correctIndex: item.correctIndex,
           topic: item.topic,
