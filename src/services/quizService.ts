@@ -41,6 +41,72 @@ function sanitizeImageUrl(raw?: string): string {
   return trimmed;
 }
 
+export function normalizeQuestionPrompt(prompt: string): string {
+  return prompt.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function getQuestionDuplicateKey(q: {
+  ageGroup: AgeGroup;
+  prompt: string;
+  imageUrl?: string;
+}): string {
+  return `${q.ageGroup}::${normalizeQuestionPrompt(q.prompt)}::${(q.imageUrl || '').trim()}`;
+}
+
+export interface DuplicateAnalysis {
+  duplicateIds: string[];
+  duplicateIdSet: Set<string>;
+  duplicateCountByGroup: Record<AgeGroup, number>;
+}
+
+export function findDuplicateQuestions(questions: Question[]): DuplicateAnalysis {
+  const buckets = new Map<string, Question[]>();
+  for (const q of questions) {
+    const key = getQuestionDuplicateKey(q);
+    const list = buckets.get(key);
+    if (list) {
+      list.push(q);
+    } else {
+      buckets.set(key, [q]);
+    }
+  }
+
+  const duplicateIds: string[] = [];
+  const duplicateCountByGroup: Record<AgeGroup, number> = {
+    Beginners: 0,
+    Primary: 0,
+    Juniors: 0,
+    Intermediate: 0,
+    Seniors: 0,
+    Open: 0,
+  };
+
+  for (const groupList of buckets.values()) {
+    if (groupList.length <= 1) continue;
+    // Keep the most complete / most recently updated copy; mark the rest as duplicates
+    const sorted = [...groupList].sort((a, b) => {
+      const expDiff = Number(Boolean(b.explanation.trim())) - Number(Boolean(a.explanation.trim()));
+      if (expDiff !== 0) return expDiff;
+      const optDiff = b.options.length - a.options.length;
+      if (optDiff !== 0) return optDiff;
+      if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
+      return a.createdAtMs - b.createdAtMs;
+    });
+
+    for (let i = 1; i < sorted.length; i++) {
+      const dup = sorted[i];
+      duplicateIds.push(dup.id);
+      duplicateCountByGroup[dup.ageGroup] = (duplicateCountByGroup[dup.ageGroup] || 0) + 1;
+    }
+  }
+
+  return {
+    duplicateIds,
+    duplicateIdSet: new Set(duplicateIds),
+    duplicateCountByGroup,
+  };
+}
+
 function toMillis(val: unknown): number {
   if (val && typeof (val as Timestamp).toMillis === 'function') {
     return (val as Timestamp).toMillis();
@@ -265,11 +331,35 @@ export async function deleteQuestion(questionId: string): Promise<void> {
   }
 }
 
+export async function deleteQuestionsBatch(questionIds: string[]): Promise<number> {
+  const uniqueIds = Array.from(new Set(questionIds.filter((id) => id.trim().length > 0)));
+  if (uniqueIds.length === 0) return 0;
+
+  const CHUNK_SIZE = 400;
+  let totalDeleted = 0;
+
+  try {
+    for (let offset = 0; offset < uniqueIds.length; offset += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(offset, offset + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((id) => {
+        batch.delete(doc(db, 'questions', id));
+      });
+      await batch.commit();
+      totalDeleted += chunk.length;
+    }
+    return totalDeleted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'questions');
+  }
+}
+
 export async function createQuestionsBatch(
   inputs: NewQuestionInput[],
-  adminUid: string
-): Promise<number> {
-  const sanitized = inputs
+  adminUid: string,
+  existingQuestions: Question[] = []
+): Promise<{ importedCount: number; skippedDuplicates: number }> {
+  const validItems = inputs
     .map((input) => {
       const rawImage = typeof input.imageUrl === 'string' ? input.imageUrl.trim() : '';
       return {
@@ -292,13 +382,31 @@ export async function createQuestionsBatch(
         q.correctIndex < q.options.length
     );
 
-  if (sanitized.length === 0) {
+  if (validItems.length === 0) {
     throw new Error('No valid questions found to import.');
+  }
+
+  const seenKeys = new Set(existingQuestions.map((q) => getQuestionDuplicateKey(q)));
+  const sanitized: typeof validItems = [];
+  let skippedDuplicates = 0;
+
+  for (const item of validItems) {
+    const key = getQuestionDuplicateKey(item);
+    if (seenKeys.has(key)) {
+      skippedDuplicates++;
+      continue;
+    }
+    seenKeys.add(key);
+    sanitized.push(item);
+  }
+
+  if (sanitized.length === 0) {
+    throw new Error('All selected questions are already in the question bank.');
   }
 
   // Commit in chunks of 400 to stay safely below Firestore's 500-operation batch limit
   const CHUNK_SIZE = 400;
-  let totalImported = 0;
+  let importedCount = 0;
 
   try {
     for (let offset = 0; offset < sanitized.length; offset += CHUNK_SIZE) {
@@ -321,9 +429,9 @@ export async function createQuestionsBatch(
         });
       });
       await batch.commit();
-      totalImported += chunk.length;
+      importedCount += chunk.length;
     }
-    return totalImported;
+    return { importedCount, skippedDuplicates };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'questions');
   }
@@ -333,12 +441,10 @@ export async function seedStarterQuestions(
   adminUid: string,
   existingQuestions: Question[]
 ): Promise<number> {
-  const existingPrompts = new Set(
-    existingQuestions.map((q) => `${q.ageGroup}::${q.prompt.trim().toLowerCase()}`)
-  );
+  const existingKeys = new Set(existingQuestions.map((q) => getQuestionDuplicateKey(q)));
 
   const toInsert = STARTER_QUESTIONS.filter(
-    (q) => !existingPrompts.has(`${q.ageGroup}::${q.prompt.trim().toLowerCase()}`)
+    (q) => !existingKeys.has(getQuestionDuplicateKey(q))
   );
 
   if (toInsert.length === 0) return 0;

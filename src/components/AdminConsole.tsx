@@ -30,6 +30,9 @@ import {
   createQuestion,
   createQuestionsBatch,
   deleteQuestion,
+  deleteQuestionsBatch,
+  findDuplicateQuestions,
+  getQuestionDuplicateKey,
   seedStarterQuestions,
   updateQuestion,
 } from '../services/quizService';
@@ -98,6 +101,8 @@ export function AdminConsole({
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteDuplicates, setConfirmDeleteDuplicates] = useState<'group' | 'all' | null>(null);
+  const [deletingDuplicates, setDeletingDuplicates] = useState(false);
 
   const countsByGroup = useMemo(() => {
     const counts: Record<AgeGroup, number> = {
@@ -127,6 +132,23 @@ export function AdminConsole({
         );
       });
   }, [questions, searchTerm, selectedGroup]);
+
+  const duplicateAnalysis = useMemo(
+    () => findDuplicateQuestions(questions),
+    [questions]
+  );
+
+  const selectedGroupDuplicateIds = useMemo(
+    () =>
+      questions
+        .filter(
+          (q) =>
+            q.ageGroup === selectedGroup &&
+            duplicateAnalysis.duplicateIdSet.has(q.id)
+        )
+        .map((q) => q.id),
+    [duplicateAnalysis.duplicateIdSet, questions, selectedGroup]
+  );
 
   const showLivePreview = useMemo(
     () =>
@@ -244,7 +266,6 @@ export function AdminConsole({
       setImageError('Image URL must start with https:// or be a dropped image file.');
       return;
     }
-    setSubmitting(true);
     const payload: NewQuestionInput = {
       ageGroup: formAgeGroup,
       topic: topic.trim() || 'General',
@@ -254,6 +275,20 @@ export function AdminConsole({
       correctIndex,
       explanation,
     };
+
+    const candidateKey = getQuestionDuplicateKey(payload);
+    const hasDuplicate = questions.some(
+      (q) => q.id !== editingId && getQuestionDuplicateKey(q) === candidateKey
+    );
+    if (hasDuplicate) {
+      setFeedback({
+        type: 'error',
+        text: `A duplicate question with this prompt already exists in the ${formAgeGroup} bank.`,
+      });
+      return;
+    }
+
+    setSubmitting(true);
 
     try {
       if (editingId) {
@@ -333,6 +368,36 @@ export function AdminConsole({
     }
   };
 
+  const handleDeleteDuplicates = async (scope: 'group' | 'all') => {
+    const idsToDelete =
+      scope === 'group' ? selectedGroupDuplicateIds : duplicateAnalysis.duplicateIds;
+    if (idsToDelete.length === 0) return;
+
+    setDeletingDuplicates(true);
+    setFeedback(null);
+    try {
+      const deletedCount = await deleteQuestionsBatch(idsToDelete);
+      setConfirmDeleteDuplicates(null);
+      if (editingId && idsToDelete.includes(editingId)) {
+        resetForm();
+      }
+      setFeedback({
+        type: 'success',
+        text: `Deleted ${deletedCount} duplicate question${deletedCount === 1 ? '' : 's'}${
+          scope === 'group' ? ` from ${selectedGroup}` : ' across the question bank'
+        }.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error ? err.message : 'Unable to delete duplicate questions.',
+      });
+    } finally {
+      setDeletingDuplicates(false);
+    }
+  };
+
   const handleFileUpload = async (file: File | undefined) => {
     if (!file) return;
     setFeedback(null);
@@ -365,20 +430,48 @@ export function AdminConsole({
           });
           return;
         }
+        const seenKeys = new Set(questions.map((q) => getQuestionDuplicateKey(q)));
+        const uniqueImported: NewQuestionInput[] = [];
+        let dupCount = 0;
+        for (const item of result.questions) {
+          const key = getQuestionDuplicateKey(item);
+          if (seenKeys.has(key)) {
+            dupCount++;
+            continue;
+          }
+          seenKeys.add(key);
+          uniqueImported.push(item);
+        }
+
+        if (uniqueImported.length === 0) {
+          setFeedback({
+            type: 'error',
+            text: 'All valid rows in this spreadsheet are duplicates of questions already in the bank.',
+          });
+          return;
+        }
+
         setStagedQuestions(
-          result.questions.map((q, idx) => ({
+          uniqueImported.map((q, idx) => ({
             ...q,
             tempId: `xlsx_${Date.now()}_${idx}`,
             selected: true,
           }))
         );
+        const notes: string[] = [];
+        if (dupCount > 0) {
+          notes.push(`Excluded ${dupCount} duplicate question(s) already in the bank or file.`);
+        }
         if (result.skippedRows.length > 0) {
-          setImportNotes(
-            `Skipped ${result.skippedRows.length} row(s): ${result.skippedRows
+          notes.push(
+            `Skipped ${result.skippedRows.length} invalid row(s): ${result.skippedRows
               .slice(0, 3)
               .map((r) => `Row ${r.rowNumber} (${r.reason})`)
               .join('; ')}`
           );
+        }
+        if (notes.length > 0) {
+          setImportNotes(notes.join(' '));
         }
       } else {
         if (file.size > 15 * 1024 * 1024) {
@@ -409,17 +502,46 @@ export function AdminConsole({
           });
           return;
         }
+
+        const seenKeys = new Set(questions.map((q) => getQuestionDuplicateKey(q)));
+        const uniqueExtracted: NewQuestionInput[] = [];
+        let dupCount = 0;
+        for (const item of extracted) {
+          const key = getQuestionDuplicateKey(item);
+          if (seenKeys.has(key)) {
+            dupCount++;
+            continue;
+          }
+          seenKeys.add(key);
+          uniqueExtracted.push(item);
+        }
+
+        if (uniqueExtracted.length === 0) {
+          setFeedback({
+            type: 'error',
+            text: 'All extracted questions from this PDF are duplicates of questions already in the bank.',
+          });
+          return;
+        }
+
         setStagedQuestions(
-          extracted.map((q, idx) => ({
+          uniqueExtracted.map((q, idx) => ({
             ...q,
             tempId: `pdf_${Date.now()}_${idx}`,
             selected: true,
           }))
         );
+        const notes: string[] = [];
+        if (dupCount > 0) {
+          notes.push(`Excluded ${dupCount} duplicate question(s) already in the bank or repeated in the PDF.`);
+        }
         if (data.skippedCount && data.skippedCount > 0) {
-          setImportNotes(
+          notes.push(
             `Skipped ${data.skippedCount} incomplete or non-multiple-choice item(s) in the PDF.`
           );
+        }
+        if (notes.length > 0) {
+          setImportNotes(notes.join(' '));
         }
       }
     } catch (err) {
@@ -442,13 +564,20 @@ export function AdminConsole({
     setImportingBatch(true);
     setFeedback(null);
     try {
-      const count = await createQuestionsBatch(toImport, user.uid);
+      const { importedCount, skippedDuplicates } = await createQuestionsBatch(
+        toImport,
+        user.uid,
+        questions
+      );
       setStagedQuestions([]);
       setImportNotes('');
       setSourceFileName('');
       setFeedback({
         type: 'success',
-        text: `Imported ${count} question${count === 1 ? '' : 's'} into Firestore.`,
+        text:
+          skippedDuplicates > 0
+            ? `Imported ${importedCount} question${importedCount === 1 ? '' : 's'} into Firestore (skipped ${skippedDuplicates} duplicate${skippedDuplicates === 1 ? '' : 's'}).`
+            : `Imported ${importedCount} question${importedCount === 1 ? '' : 's'} into Firestore.`,
       });
     } catch (err) {
       setFeedback({
@@ -573,6 +702,71 @@ export function AdminConsole({
           }`}
         >
           {feedback.text}
+        </div>
+      )}
+
+      {duplicateAnalysis.duplicateIds.length > 0 && (
+        <div className="px-4 py-3.5 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm text-amber-950">
+            <strong>{duplicateAnalysis.duplicateIds.length}</strong> duplicate question
+            {duplicateAnalysis.duplicateIds.length === 1 ? '' : 's'} detected across your question banks
+            {selectedGroupDuplicateIds.length > 0
+              ? ` (${selectedGroupDuplicateIds.length} in ${selectedGroup}).`
+              : '.'}{' '}
+            <span className="text-amber-800">
+              One copy of each question is preserved automatically.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {confirmDeleteDuplicates ? (
+              <>
+                <button
+                  type="button"
+                  disabled={deletingDuplicates}
+                  onClick={() => void handleDeleteDuplicates(confirmDeleteDuplicates)}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {deletingDuplicates
+                    ? 'Deleting Duplicates...'
+                    : confirmDeleteDuplicates === 'group'
+                      ? `Confirm Delete (${selectedGroupDuplicateIds.length} in ${selectedGroup})`
+                      : `Confirm Delete All (${duplicateAnalysis.duplicateIds.length})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingDuplicates}
+                  onClick={() => setConfirmDeleteDuplicates(null)}
+                  className="px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:text-amber-950 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                {selectedGroupDuplicateIds.length > 0 &&
+                  selectedGroupDuplicateIds.length < duplicateAnalysis.duplicateIds.length && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteDuplicates('group')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-950 bg-white border border-amber-300 rounded-lg hover:bg-amber-100 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Delete {selectedGroupDuplicateIds.length} in {selectedGroup}
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteDuplicates('all')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Delete {duplicateAnalysis.duplicateIds.length} Duplicate
+                  {duplicateAnalysis.duplicateIds.length === 1 ? '' : 's'}
+                </button>
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -1288,11 +1482,16 @@ export function AdminConsole({
             <div className="divide-y divide-slate-100">
               {filteredQuestions.map((q, index) => {
                 const isEditingThis = editingId === q.id;
+                const isDuplicate = duplicateAnalysis.duplicateIdSet.has(q.id);
                 return (
                   <div
                     key={q.id}
                     className={`p-5 space-y-3 transition-colors ${
-                      isEditingThis ? 'bg-blue-50/40 ring-1 ring-inset ring-blue-600/30' : ''
+                      isEditingThis
+                        ? 'bg-blue-50/40 ring-1 ring-inset ring-blue-600/30'
+                        : isDuplicate
+                          ? 'bg-amber-50/40'
+                          : ''
                     }`}
                   >
                     <div className="flex items-start justify-between gap-4">
@@ -1305,6 +1504,9 @@ export function AdminConsole({
                           <span>{q.topic}</span>
                           {isEditingThis && (
                             <span className="text-blue-700 font-semibold"> · Editing</span>
+                          )}
+                          {isDuplicate && (
+                            <span className="text-amber-800 font-semibold"> · Duplicate</span>
                           )}
                         </div>
                         <p className="text-sm font-semibold text-slate-900 leading-snug">
