@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  BarChart3,
   CheckCircle2,
   Database,
   Download,
@@ -25,6 +26,7 @@ import {
   type AgeGroup,
   type NewQuestionInput,
   type Question,
+  type QuestionStat,
 } from '../types';
 import {
   createQuestion,
@@ -33,7 +35,9 @@ import {
   deleteQuestionsBatch,
   findDuplicateQuestions,
   getQuestionDuplicateKey,
+  resetQuestionStats,
   seedStarterQuestions,
+  subscribeQuestionStats,
   updateQuestion,
 } from '../services/quizService';
 import {
@@ -47,6 +51,7 @@ import {
   processQuestionImageFile,
 } from '../utils/imageUpload';
 import { hasMathMarkup, MathText } from './MathText';
+import { TeachingFocusView } from './TeachingFocusView';
 
 interface AdminConsoleProps {
   user: User | null;
@@ -68,9 +73,12 @@ export function AdminConsole({
   questions,
   onSignIn,
 }: AdminConsoleProps) {
+  const [adminSection, setAdminSection] = useState<'bank' | 'focus'>('bank');
   const [selectedGroup, setSelectedGroup] = useState<AgeGroup>('Beginners');
   const [entryMode, setEntryMode] = useState<'single' | 'import'>('single');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [questionStats, setQuestionStats] = useState<QuestionStat[]>([]);
+  const [isLoadingStats, setIsLoadingStats] = useState(true);
   const [formAgeGroup, setFormAgeGroup] = useState<AgeGroup>('Beginners');
   const [topic, setTopic] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -132,6 +140,40 @@ export function AdminConsole({
         );
       });
   }, [questions, searchTerm, selectedGroup]);
+
+  useEffect(() => {
+    if (!user || !user.emailVerified || !isAdmin) {
+      setQuestionStats([]);
+      setIsLoadingStats(false);
+      return;
+    }
+
+    setIsLoadingStats(true);
+    const unsub = subscribeQuestionStats(
+      (items) => {
+        setQuestionStats(items);
+        setIsLoadingStats(false);
+      },
+      () => {
+        setIsLoadingStats(false);
+      }
+    );
+
+    return () => unsub();
+  }, [isAdmin, user]);
+
+  const statsByQuestionId = useMemo(() => {
+    const map = new Map<string, QuestionStat>();
+    questionStats.forEach((s) => map.set(s.questionId, s));
+    return map;
+  }, [questionStats]);
+
+  const missedQuestionCount = useMemo(() => {
+    const activeIds = new Set(questions.map((q) => q.id));
+    return questionStats.filter(
+      (s) => activeIds.has(s.questionId) && s.wrongCount > 0
+    ).length;
+  }, [questionStats, questions]);
 
   const duplicateAnalysis = useMemo(
     () => findDuplicateQuestions(questions),
@@ -646,19 +688,78 @@ export function AdminConsole({
             Question Bank Administration
           </h1>
           <p className="text-sm text-slate-600">
-            Add, edit, or remove questions anytime. Wrap math expressions in LaTeX ($...$ or $$...$$) for clean equation rendering.
+            Manage questions across divisions, review most-missed problems to guide instruction, and write equations in LaTeX ($...$ or $$...$$).
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={seeding}
-          onClick={handleSeedStarter}
-          className="px-4 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {seeding ? 'Populating Starter Bank...' : 'Load Starter Bank (36 Qs)'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="inline-flex p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setAdminSection('bank')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                adminSection === 'bank'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5" aria-hidden="true" />
+              Question Bank ({questions.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdminSection('focus')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                adminSection === 'focus'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
+              Teaching Focus
+              {missedQuestionCount > 0 && (
+                <span className="font-mono tabular-nums text-red-700">
+                  ({missedQuestionCount})
+                </span>
+              )}
+            </button>
+          </div>
+
+          {adminSection === 'bank' && (
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={handleSeedStarter}
+              className="px-4 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {seeding ? 'Populating Starter Bank...' : 'Load Starter Bank (36 Qs)'}
+            </button>
+          )}
+        </div>
       </div>
+
+      {adminSection === 'focus' ? (
+        <TeachingFocusView
+          questions={questions}
+          stats={questionStats}
+          isLoadingStats={isLoadingStats}
+          onEditQuestion={(q) => {
+            setAdminSection('bank');
+            setSelectedGroup(q.ageGroup);
+            setTimeout(() => {
+              handleStartEdit(q);
+            }, 0);
+          }}
+          onResetStats={async (ids) => {
+            const count = await resetQuestionStats(ids);
+            setFeedback({
+              type: 'success',
+              text: `Reset analytics for ${count} question${count === 1 ? '' : 's'}.`,
+            });
+          }}
+        />
+      ) : (
+        <>
 
       {/* Age Group Filter Tabs */}
       <div
@@ -1483,6 +1584,7 @@ export function AdminConsole({
               {filteredQuestions.map((q, index) => {
                 const isEditingThis = editingId === q.id;
                 const isDuplicate = duplicateAnalysis.duplicateIdSet.has(q.id);
+                const stat = statsByQuestionId.get(q.id);
                 return (
                   <div
                     key={q.id}
@@ -1502,6 +1604,12 @@ export function AdminConsole({
                           </span>
                           {' · '}
                           <span>{q.topic}</span>
+                          {stat && stat.wrongCount > 0 && (
+                            <span className="font-mono tabular-nums text-red-700 font-semibold">
+                              {' · '}
+                              {stat.wrongCount} wrong ({stat.attemptCount} attempts)
+                            </span>
+                          )}
                           {isEditingThis && (
                             <span className="text-blue-700 font-semibold"> · Editing</span>
                           )}
@@ -1608,6 +1716,8 @@ export function AdminConsole({
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

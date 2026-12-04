@@ -8,7 +8,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { OPTION_LETTERS, type CompletedQuizResult } from '../types';
-import { submitLeaderboardEntry } from '../services/quizService';
+import {
+  recordQuizQuestionStats,
+  submitLeaderboardEntry,
+} from '../services/quizService';
 import { formatDurationMMSS, formatScore } from '../utils/formatters';
 import { MathText } from './MathText';
 
@@ -30,8 +33,16 @@ export function QuizResults({
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [saveError, setSaveError] = useState<string>('');
   const submittedRef = useRef(false);
+  const statsSubmittedRef = useRef(false);
 
   const attemptSave = async (activeUser: User) => {
+    if (!statsSubmittedRef.current) {
+      statsSubmittedRef.current = true;
+      void recordQuizQuestionStats(result.records).catch(() => {
+        statsSubmittedRef.current = false;
+      });
+    }
+
     if (submittedRef.current) return;
     submittedRef.current = true;
     setSaveStatus('saving');
@@ -56,7 +67,7 @@ export function QuizResults({
   };
 
   useEffect(() => {
-    if (user && user.emailVerified && !submittedRef.current) {
+    if (user && user.emailVerified && (!submittedRef.current || !statsSubmittedRef.current)) {
       void attemptSave(user);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

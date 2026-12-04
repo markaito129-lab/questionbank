@@ -115,4 +115,14 @@ export interface CompletedQuizResult {
   records: QuizQuestionResult[];
 }
 
+export interface QuestionStat {
+  questionId: string;
+  wrongCount: number;
+  correctCount: number;
+  skippedCount: number;
+  attemptCount: number;
+  pickCounts: [number, number, number, number, number];
+  updatedAtMs: number;
+}
+
 export type AppView = 'arena' | 'leaderboards' | 'rules' | 'admin';

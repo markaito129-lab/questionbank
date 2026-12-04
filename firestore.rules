@@ -155,6 +155,38 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Question Stats Validation Blueprint
+    // -------------------------------------------------------------------------
+    function isValidStatCounter(val) {
+      return val is int && val >= 0 && val <= 1000000;
+    }
+
+    function isValidQuestionStat(data) {
+      return data.keys().hasAll([
+          'questionId', 'wrongCount', 'correctCount', 'skippedCount', 'attemptCount',
+          'pick0', 'pick1', 'pick2', 'pick3', 'pick4', 'isPublished', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'questionId', 'wrongCount', 'correctCount', 'skippedCount', 'attemptCount',
+          'pick0', 'pick1', 'pick2', 'pick3', 'pick4', 'isPublished', 'updatedAt'
+        ])
+        && isValidId(data.questionId)
+        && isValidStatCounter(data.wrongCount)
+        && isValidStatCounter(data.correctCount)
+        && isValidStatCounter(data.skippedCount)
+        && data.attemptCount is int && data.attemptCount >= 1 && data.attemptCount <= 3000000
+        && (data.wrongCount + data.correctCount + data.skippedCount) == data.attemptCount
+        && isValidStatCounter(data.pick0)
+        && isValidStatCounter(data.pick1)
+        && isValidStatCounter(data.pick2)
+        && isValidStatCounter(data.pick3)
+        && isValidStatCounter(data.pick4)
+        && (data.pick0 + data.pick1 + data.pick2 + data.pick3 + data.pick4) == (data.wrongCount + data.correctCount)
+        && data.isPublished is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
     match /questions/{questionId} {
@@ -240,6 +272,51 @@ service cloud.firestore {
         ]);
 
       allow delete: if false;
+    }
+
+    match /question_stats/{questionId} {
+      allow get: if isValidId(questionId) && (existing().isPublished == true || isAdmin());
+      allow list: if resource.data.isPublished == true || isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(questionId)
+        && isValidQuestionStat(incoming())
+        && incoming().questionId == questionId
+        && incoming().attemptCount == 1
+        && incoming().isPublished == true
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/questions/$(questionId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(questionId)
+        && isValidQuestionStat(incoming())
+        && incoming().questionId == existing().questionId
+        && incoming().isPublished == existing().isPublished
+        && incoming().isPublished == true
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'wrongCount', 'correctCount', 'skippedCount', 'attemptCount',
+          'pick0', 'pick1', 'pick2', 'pick3', 'pick4', 'updatedAt'
+        ])
+        && incoming().attemptCount == existing().attemptCount + 1
+        && incoming().wrongCount >= existing().wrongCount
+        && incoming().wrongCount <= existing().wrongCount + 1
+        && incoming().correctCount >= existing().correctCount
+        && incoming().correctCount <= existing().correctCount + 1
+        && incoming().skippedCount >= existing().skippedCount
+        && incoming().skippedCount <= existing().skippedCount + 1
+        && incoming().pick0 >= existing().pick0
+        && incoming().pick0 <= existing().pick0 + 1
+        && incoming().pick1 >= existing().pick1
+        && incoming().pick1 <= existing().pick1 + 1
+        && incoming().pick2 >= existing().pick2
+        && incoming().pick2 <= existing().pick2 + 1
+        && incoming().pick3 >= existing().pick3
+        && incoming().pick3 <= existing().pick3 + 1
+        && incoming().pick4 >= existing().pick4
+        && incoming().pick4 <= existing().pick4 + 1;
+
+      allow delete: if isVerifiedUser() && isValidId(questionId) && isAdmin();
     }
   }
 }

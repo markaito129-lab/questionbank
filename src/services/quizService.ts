@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  increment,
   onSnapshot,
   query,
   serverTimestamp,
@@ -25,6 +26,8 @@ import {
   type LeaderboardEntry,
   type NewQuestionInput,
   type Question,
+  type QuestionStat,
+  type QuizQuestionResult,
 } from '../types';
 import { STARTER_QUESTIONS } from '../data/starterQuestions';
 import { computeNetScore } from '../utils/formatters';
@@ -218,6 +221,53 @@ export function subscribeLeaderboardEntries(
   );
 }
 
+export function subscribeQuestionStats(
+  onData: (stats: QuestionStat[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const path = 'question_stats';
+  const q = query(collection(db, path), where('isPublished', '==', true));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: QuestionStat[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        const wrongCount = Math.max(0, Number(data.wrongCount) || 0);
+        const correctCount = Math.max(0, Number(data.correctCount) || 0);
+        const skippedCount = Math.max(0, Number(data.skippedCount) || 0);
+        const attemptCount = Math.max(
+          wrongCount + correctCount + skippedCount,
+          Number(data.attemptCount) || 0
+        );
+        if (attemptCount > 0) {
+          items.push({
+            questionId: typeof data.questionId === 'string' ? data.questionId : docSnap.id,
+            wrongCount,
+            correctCount,
+            skippedCount,
+            attemptCount,
+            pickCounts: [
+              Math.max(0, Number(data.pick0) || 0),
+              Math.max(0, Number(data.pick1) || 0),
+              Math.max(0, Number(data.pick2) || 0),
+              Math.max(0, Number(data.pick3) || 0),
+              Math.max(0, Number(data.pick4) || 0),
+            ],
+            updatedAtMs: toMillis(data.updatedAt),
+          });
+        }
+      });
+      onData(items);
+    },
+    (error) => {
+      if (onError) onError(error);
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
 export async function checkIsAdmin(user: User | null): Promise<boolean> {
   if (!user || !user.emailVerified) return false;
   if (user.email === BOOTSTRAPPED_ADMIN_EMAIL) return true;
@@ -325,7 +375,10 @@ export async function updateQuestion(
 export async function deleteQuestion(questionId: string): Promise<void> {
   const path = `questions/${questionId}`;
   try {
-    await deleteDoc(doc(db, 'questions', questionId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'questions', questionId));
+    batch.delete(doc(db, 'question_stats', questionId));
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -335,7 +388,8 @@ export async function deleteQuestionsBatch(questionIds: string[]): Promise<numbe
   const uniqueIds = Array.from(new Set(questionIds.filter((id) => id.trim().length > 0)));
   if (uniqueIds.length === 0) return 0;
 
-  const CHUNK_SIZE = 400;
+  // Each question deletes 2 docs (question + question_stats), so chunk by 200 (400 ops < 500 limit)
+  const CHUNK_SIZE = 200;
   let totalDeleted = 0;
 
   try {
@@ -344,6 +398,7 @@ export async function deleteQuestionsBatch(questionIds: string[]): Promise<numbe
       const batch = writeBatch(db);
       chunk.forEach((id) => {
         batch.delete(doc(db, 'questions', id));
+        batch.delete(doc(db, 'question_stats', id));
       });
       await batch.commit();
       totalDeleted += chunk.length;
@@ -520,5 +575,82 @@ export async function deleteLeaderboardEntry(entryId: string): Promise<void> {
     await deleteDoc(doc(db, 'leaderboard_entries', entryId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function recordQuizQuestionStats(
+  records: QuizQuestionResult[]
+): Promise<void> {
+  if (records.length === 0) return;
+
+  const validRecords = records.filter((r) => {
+    if (!r.question?.id) return false;
+    if (r.status === 'correct' || r.status === 'wrong') {
+      return (
+        typeof r.selectedIndex === 'number' &&
+        r.selectedIndex >= 0 &&
+        r.selectedIndex <= 4
+      );
+    }
+    return r.status === 'skipped';
+  });
+
+  if (validRecords.length === 0) return;
+
+  // Record per-question using set(..., { merge: true }) so an individual deleted question never fails the batch
+  const CHUNK_SIZE = 10;
+  for (let offset = 0; offset < validRecords.length; offset += CHUNK_SIZE) {
+    const chunk = validRecords.slice(offset, offset + CHUNK_SIZE);
+    await Promise.allSettled(
+      chunk.map((r) => {
+        const questionId = r.question.id;
+        const isCorrect = r.status === 'correct';
+        const isWrong = r.status === 'wrong';
+        const isSkipped = r.status === 'skipped';
+        const pick = isCorrect || isWrong ? r.selectedIndex : null;
+
+        return setDoc(
+          doc(db, 'question_stats', questionId),
+          {
+            questionId,
+            wrongCount: increment(isWrong ? 1 : 0),
+            correctCount: increment(isCorrect ? 1 : 0),
+            skippedCount: increment(isSkipped ? 1 : 0),
+            attemptCount: increment(1),
+            pick0: increment(pick === 0 ? 1 : 0),
+            pick1: increment(pick === 1 ? 1 : 0),
+            pick2: increment(pick === 2 ? 1 : 0),
+            pick3: increment(pick === 3 ? 1 : 0),
+            pick4: increment(pick === 4 ? 1 : 0),
+            isPublished: true,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      })
+    );
+  }
+}
+
+export async function resetQuestionStats(questionIds: string[]): Promise<number> {
+  const uniqueIds = Array.from(new Set(questionIds.filter((id) => id.trim().length > 0)));
+  if (uniqueIds.length === 0) return 0;
+
+  const CHUNK_SIZE = 400;
+  let resetCount = 0;
+
+  try {
+    for (let offset = 0; offset < uniqueIds.length; offset += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(offset, offset + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((id) => {
+        batch.delete(doc(db, 'question_stats', id));
+      });
+      await batch.commit();
+      resetCount += chunk.length;
+    }
+    return resetCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'question_stats');
   }
 }

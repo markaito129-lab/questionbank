@@ -186,6 +186,78 @@
         }
       },
       "required": ["displayName", "preferredAgeGroup", "updatedAt"]
+    },
+    "QuestionStat": {
+      "title": "QuestionStat",
+      "description": "Aggregated answer outcome counters per question for admin teaching focus analytics.",
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the question being tracked."
+        },
+        "wrongCount": {
+          "type": "integer",
+          "description": "Total number of incorrect answers recorded."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Total number of correct answers recorded."
+        },
+        "skippedCount": {
+          "type": "integer",
+          "description": "Total number of skipped/unanswered attempts recorded."
+        },
+        "attemptCount": {
+          "type": "integer",
+          "description": "Total attempts recorded (wrongCount + correctCount + skippedCount)."
+        },
+        "pick0": {
+          "type": "integer",
+          "description": "Count of students who selected choice A."
+        },
+        "pick1": {
+          "type": "integer",
+          "description": "Count of students who selected choice B."
+        },
+        "pick2": {
+          "type": "integer",
+          "description": "Count of students who selected choice C."
+        },
+        "pick3": {
+          "type": "integer",
+          "description": "Count of students who selected choice D."
+        },
+        "pick4": {
+          "type": "integer",
+          "description": "Count of students who selected choice E."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Indicates the aggregate statistic is queryable for analytics."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest stat update."
+        }
+      },
+      "required": [
+        "questionId",
+        "wrongCount",
+        "correctCount",
+        "skippedCount",
+        "attemptCount",
+        "pick0",
+        "pick1",
+        "pick2",
+        "pick3",
+        "pick4",
+        "isPublished",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -196,6 +268,10 @@
     "/leaderboard_entries/{entryId}": {
       "schema": { "$ref": "#/entities/LeaderboardEntry" },
       "description": "Completed 30-minute quiz results ranked per age group."
+    },
+    "/question_stats/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionStat" },
+      "description": "Per-question aggregated wrong, correct, skipped, and option-selection counts."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
