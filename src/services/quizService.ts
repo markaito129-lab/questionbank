@@ -29,7 +29,6 @@ import {
   type QuestionStat,
   type QuizQuestionResult,
 } from '../types';
-import { STARTER_QUESTIONS } from '../data/starterQuestions';
 import { computeNetScore } from '../utils/formatters';
 import { isValidQuestionImageUrl } from '../utils/imageUpload';
 
@@ -487,43 +486,6 @@ export async function createQuestionsBatch(
       importedCount += chunk.length;
     }
     return { importedCount, skippedDuplicates };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'questions');
-  }
-}
-
-export async function seedStarterQuestions(
-  adminUid: string,
-  existingQuestions: Question[]
-): Promise<number> {
-  const existingKeys = new Set(existingQuestions.map((q) => getQuestionDuplicateKey(q)));
-
-  const toInsert = STARTER_QUESTIONS.filter(
-    (q) => !existingKeys.has(getQuestionDuplicateKey(q))
-  );
-
-  if (toInsert.length === 0) return 0;
-
-  const batch = writeBatch(db);
-  toInsert.forEach((item, idx) => {
-    const id = makeSafeId(`seed_${item.ageGroup.toLowerCase()}_${idx}`);
-    batch.set(doc(db, 'questions', id), {
-      ageGroup: item.ageGroup,
-      prompt: item.prompt.trim().slice(0, 1200),
-      options: item.options.map((o) => o.trim().slice(0, 300)),
-      correctIndex: item.correctIndex,
-      topic: item.topic.trim().slice(0, 80),
-      explanation: item.explanation.trim().slice(0, 600),
-      isActive: true,
-      createdBy: adminUid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  try {
-    await batch.commit();
-    return toInsert.length;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'questions');
   }

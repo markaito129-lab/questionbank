@@ -36,7 +36,6 @@ import {
   findDuplicateQuestions,
   getQuestionDuplicateKey,
   resetQuestionStats,
-  seedStarterQuestions,
   subscribeQuestionStats,
   updateQuestion,
 } from '../services/quizService';
@@ -94,7 +93,6 @@ export function AdminConsole({
   const [searchTerm, setSearchTerm] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
-  const [seeding, setSeeding] = useState(false);
   const [parsingFile, setParsingFile] = useState(false);
   const [importingBatch, setImportingBatch] = useState(false);
   const [stagedQuestions, setStagedQuestions] = useState<StagedQuestion[]>([]);
@@ -361,29 +359,6 @@ export function AdminConsole({
       });
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleSeedStarter = async () => {
-    if (!user) return;
-    setSeeding(true);
-    setFeedback(null);
-    try {
-      const added = await seedStarterQuestions(user.uid, questions);
-      setFeedback({
-        type: 'success',
-        text:
-          added > 0
-            ? `Added ${added} starter questions across the age-group banks.`
-            : 'All starter questions are already present in Firestore.',
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to populate starter questions.',
-      });
-    } finally {
-      setSeeding(false);
     }
   };
 
@@ -724,17 +699,6 @@ export function AdminConsole({
               )}
             </button>
           </div>
-
-          {adminSection === 'bank' && (
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={handleSeedStarter}
-              className="px-4 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {seeding ? 'Populating Starter Bank...' : 'Load Starter Bank (36 Qs)'}
-            </button>
-          )}
         </div>
       </div>
 
@@ -1577,7 +1541,7 @@ export function AdminConsole({
 
           {filteredQuestions.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500">
-              No questions found in {selectedGroup}. Add a new question using the form or load the starter bank.
+              No questions found in {selectedGroup}. Add a new question using the form or import from PDF / Excel.
             </div>
           ) : (
             <div className="divide-y divide-slate-100">

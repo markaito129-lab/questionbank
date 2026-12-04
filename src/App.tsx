@@ -16,7 +16,6 @@ import {
 } from './types';
 import {
   checkIsAdmin,
-  seedStarterQuestions,
   subscribeActiveQuestions,
   subscribeLeaderboardEntries,
 } from './services/quizService';
@@ -51,7 +50,6 @@ function SprintQuizApp() {
   const [authError, setAuthError] = useState<string>('');
   const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
   const [copiedHost, setCopiedHost] = useState(false);
-  const autoSeededRef = useRef(false);
 
   // Firebase Auth listener
   useEffect(() => {
@@ -108,25 +106,6 @@ function SprintQuizApp() {
       unsubLeaderboard();
     };
   }, []);
-
-  // Auto-seed starter questions once when an Admin signs in to an empty database
-  useEffect(() => {
-    if (
-      authReady &&
-      user &&
-      isAdmin &&
-      !isLoadingQuestions &&
-      questions.length === 0 &&
-      !autoSeededRef.current
-    ) {
-      const storageKey = 'sprintquiz_initial_seed_done';
-      if (!window.localStorage.getItem(storageKey)) {
-        autoSeededRef.current = true;
-        window.localStorage.setItem(storageKey, '1');
-        void seedStarterQuestions(user.uid, []);
-      }
-    }
-  }, [authReady, isAdmin, isLoadingQuestions, questions.length, user]);
 
   const questionsByGroup = useMemo(() => {
     const grouped: Record<AgeGroup, Question[]> = {
